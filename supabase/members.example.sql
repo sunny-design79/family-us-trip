@@ -1,0 +1,9 @@
+-- Supabase Authentication > Users에서 가족 각 계정을 먼저 생성하고 UUID를 복사.
+-- 아래 예시를 수정한 후 SQL Editor에서 실행. 실제 UUID/이메일은 GitHub에 커밋하지 말 것.
+-- insert into public.family_members(user_id, display_name, role) values
+-- ('부모1-UUID', '아빠', 'parent'),
+-- ('부모2-UUID', '엄마', 'parent'),
+-- ('자녀1-UUID', '첫째', 'child'),
+-- ('자녀2-UUID', '둘째', 'child'),
+-- ('자녀3-UUID', '막내', 'child');
+-- 권한 철회: DELETE FROM public.family_members WHERE user_id = '대상 UUID';
