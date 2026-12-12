@@ -26,3 +26,4 @@
 .import-fallback summary{cursor:pointer;color:#526a78}
 #importRegister{width:100%;min-height:46px}
 #importResult:empty{display:none}
+.empty-day .day-heading{background:linear-gradient(120deg,#5d7480,#7d939c)}

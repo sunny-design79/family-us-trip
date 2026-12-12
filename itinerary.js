@@ -45,9 +45,11 @@ async function previewScheduleImport(source,name){
   const raw=await readScheduleText(source);
   const rows=normalizeSchedule(JSON.parse(raw.replace(/^\uFEFF/,'')));
   if(!rows.length)throw Error('가져올 일정이 없습니다.');
+  const plan=planScheduleImport(rows);
   if(g!==scheduleImportGeneration)return;
   scheduleImportSource={size:source.size,text:async()=>raw};
-  $('importSelectionStatus').textContent=name+' · '+rows.length+'개 확인 완료. 아래 일정 등록을 눌러주세요.';
+  // v2.2: show what registration will do before anything is written.
+  $('importSelectionStatus').textContent=name+' · '+rows.length+'개 확인 완료. 새로 추가 '+plan.next.length+'개 / 기존 일정 갱신 '+plan.matched.length+'개'+(plan.changed?' (그중 '+plan.changed+'개는 시간·주차·예약·DAY 제목이 파일 값으로 바뀝니다. 최근에 직접 고친 일정이 있다면 먼저 일정 내보내기로 백업하세요.)':' (바뀌는 기존 값 없음)')+'. 아래 일정 등록을 눌러주세요.';
   $('importRegister').disabled=false;
  }catch(e){
   if(g!==scheduleImportGeneration)return;
@@ -99,6 +101,8 @@ function renderSchedule(root){
  const dates=[...new Set(rows.map(x=>x.day).filter(isoDay))].sort();
  const tripStart=items.find(x=>x.kind==='trip'&&isoDay(x.day))?.day;
  const start=tripStart&&(!dates.length||tripStart<=dates[0])?tripStart:dates[0];
+ // v2.2: list every day from DAY 1 to the last day, so empty days can be selected and filled.
+ const allDates=[];if(start&&dates.length){for(let t=Date.parse(start+'T00:00:00Z'),end=Date.parse(dates.at(-1)+'T00:00:00Z');t<=end&&allDates.length<62;t+=86400000)allDates.push(new Date(t).toISOString().slice(0,10))}for(const d of dates)if(!allDates.includes(d))allDates.push(d);allDates.sort();
  const bar=el('div',undefined,'bar');
  bar.append(el('h2','DAY별 여행 일정'));
  if(parent()&&!offline)bar.append(btn('+ 일정 추가',()=>edit('schedule',null,scheduleFilter==='all'?start:scheduleFilter)));
@@ -108,13 +112,15 @@ function renderSchedule(root){
   actions.append(btn('일정 파일 불러오기',showScheduleImport,'secondary'),btn('일정 내보내기',()=>exportSchedule(rows),'secondary'));root.append(actions);
  }
  if(!rows.length){root.append(el('p','등록된 일정이 없습니다. 일정 파일을 불러오거나 추가하세요.','muted'));return}
- if(scheduleFilter!=='all'&&!dates.includes(scheduleFilter))scheduleFilter='all';
+ if(scheduleFilter!=='all'&&!allDates.includes(scheduleFilter))scheduleFilter='all';
  const picker=el('select');picker.setAttribute('aria-label','일자 선택');const all=el('option','전체 일정');all.value='all';picker.append(all);
- for(const d of dates){const o=el('option','DAY '+(daysDiff(d,start)+1)+' · '+fmtDate(d));o.value=d;picker.append(o)}
+ for(const d of allDates){const o=el('option','DAY '+(daysDiff(d,start)+1)+' · '+fmtDate(d));o.value=d;picker.append(o)}
  picker.value=scheduleFilter;picker.onchange=()=>{scheduleFilter=picker.value;render()};root.append(picker);
- for(const d of dates.filter(d=>scheduleFilter==='all'||d===scheduleFilter)){
+ for(const d of allDates.filter(d=>scheduleFilter==='all'||d===scheduleFilter)){
   const dayRows=rows.filter(x=>x.day===d).sort((a,b)=>(a.time_local||'99').localeCompare(b.time_local||'99'));
-  const theme=dayRows.find(x=>x.day_theme)?.day_theme||[...new Set(dayRows.map(x=>x.city).filter(Boolean))].slice(0,3).join(' · ');
+  if(!dayRows.length){const section=el('section',undefined,'day-section empty-day');section.dataset.date=d;const header=el('div',undefined,'day-heading');header.append(el('small','DAY '+(daysDiff(d,start)+1)+' · '+fmtDate(d)),el('h3','등록된 일정 없음'));section.append(header);if(parent()&&!offline)section.append(btn('+ 이 날짜 일정 추가',()=>edit('schedule',null,d),'secondary day-add'));root.append(section);continue}
+  // v2.2: the most recently edited DAY title wins (previously an edit on a later row could stay hidden).
+  const theme=[...dayRows].filter(x=>x.day_theme).sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||'')))[0]?.day_theme||[...new Set(dayRows.map(x=>x.city).filter(Boolean))].slice(0,3).join(' · ');
   const section=el('section',undefined,'day-section');section.dataset.date=d;
   const header=el('div',undefined,'day-heading');header.append(el('small','DAY '+(daysDiff(d,start)+1)+' · '+fmtDate(d)),el('h3',theme||'일별 일정'));section.append(header);
   const wrap=el('div',undefined,'table-wrap'),table=el('table',undefined,'schedule-table');
@@ -140,9 +146,13 @@ function renderSchedule(root){
 }
 function readTime(v){if(v===null||v===undefined||v==='')return null;if(typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(v))throw Error('시간 형식이 올바르지 않습니다');return v.length===5?v+':00':v}
 function normalizeSchedule(data){
- if(data?.format!=='family-us-trip-itinerary-v2'||!Array.isArray(data.items)||data.items.length>1000)throw Error('지원하는 일정 JSON 형식이 아닙니다.');
+ let list=data?.items;
+ // v2.2: a full backup file from this app can also restore its schedule rows.
+ if(data?.format==='family-us-trip-backup-v1'&&Array.isArray(list))list=list.filter(x=>x?.kind==='schedule');
+ else if(data?.format!=='family-us-trip-itinerary-v2'||!Array.isArray(list))throw Error('지원하는 일정 JSON 형식이 아닙니다.');
+ if(list.length>1000)throw Error('일정은 한 번에 1000개까지 등록할 수 있습니다.');
  const ids=new Set,keys=new Set;
- return data.items.map(x=>{
+ return list.map(x=>{
   if(!x||x.kind!=='schedule'||!isoDay(x.day)||typeof x.title!=='string'||!x.title.trim()||x.title.length>200)throw Error('일정 제목 또는 날짜 형식 오류');
   const id=x.id;if(typeof id!=='string'||!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)||ids.has(id))throw Error('일정 ID 오류 또는 중복');
   const key=x.day+'|'+x.title.trim();if(keys.has(key))throw Error('동일 날짜/제목 중복');ids.add(id);keys.add(key);
@@ -158,6 +168,24 @@ function exportSchedule(rows){
  const data={format:'family-us-trip-itinerary-v2',items:rows.map(({id,kind,day,title,time_local,time_end,day_theme,parking,reservation,city,address,details,state,private:priv})=>({id,kind,day,title,time_local,time_end,day_theme,parking,reservation,city,address,details,state,private:priv}))};
  const a=el('a');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='private-itinerary.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function planScheduleImport(incoming){
+ const next=[],matched=[];let changed=0;
+ for(const row of incoming){
+  const hit=items.find(x=>x.id===row.id)||items.find(x=>x.kind==='schedule'&&x.day===row.day&&x.title===row.title);
+  if(hit&&hit.kind!=='schedule')throw Error('다른 종류의 항목과 ID 충돌');
+  if(hit){
+   const patch=Object.fromEntries(scheduleFields.map(k=>[k,row[k]]));
+   // Exact ID is stable across edits and exports. An existing item's title/date may be edited independently.
+   if(hit.id===row.id){patch.day=row.day;patch.title=row.title}
+   if(!hit.details&&row.details)patch.details=row.details;
+   if(!hit.address&&row.address)patch.address=row.address;
+   if(!hit.city&&row.city)patch.city=row.city;
+   if(Object.entries(patch).some(([k,v])=>(hit[k]??null)!==(v??null)))changed++;
+   matched.push([hit,patch]);
+  }else next.push(row)
+ }
+ return {next,matched,changed};
+}
 async function importSchedule(file,options={}){
  if(!parent()||offline)return {ok:false,message:'부모 계정으로 온라인 로그인해야 등록할 수 있습니다.'};
  if(writing)return {ok:false,message:'다른 저장 작업 중입니다. 잠시 후 다시 등록해주세요.'};
@@ -167,20 +195,7 @@ async function importSchedule(file,options={}){
   if(!incoming.length)throw Error('가져올 일정이 없습니다.');
   if(!options.confirmed&&!confirm(incoming.length+'개 일정을 불러옵니다. 기존 동일 ID/일자·제목 항목은 시간, 주차, 예약, 테마를 갱신하고 기존 메모 및 상태는 유지합니다. 다른 일정은 삭제하지 않습니다. 계속할까요?'))return {ok:false,message:'등록 취소'};
   writing=true;message('일정 반영 중…');
-  const next=[];const matched=[];
-  for(const row of incoming){
-   const hit=items.find(x=>x.id===row.id)||items.find(x=>x.kind==='schedule'&&x.day===row.day&&x.title===row.title);
-   if(hit&&hit.kind!=='schedule')throw Error('다른 종류의 항목과 ID 충돌');
-   if(hit){
-    const patch=Object.fromEntries(scheduleFields.map(k=>[k,row[k]]));
-    // Exact ID is stable across edits and exports. An existing item's title/date may be edited independently.
-    if(hit.id===row.id){patch.day=row.day;patch.title=row.title}
-    if(!hit.details&&row.details)patch.details=row.details;
-    if(!hit.address&&row.address)patch.address=row.address;
-    if(!hit.city&&row.city)patch.city=row.city;
-    matched.push([hit,patch]);
-   }else next.push(row)
-  }
+  const {next,matched}=planScheduleImport(incoming);
   if(demo){for(const [hit,patch] of matched){Object.assign(hit,patch);updated++}items.push(...next.map(x=>({...x,version:1})));added=next.length;persistLocal();}
   else{
    // Insert first in one atomic request; existing rows use optimistic concurrency.
