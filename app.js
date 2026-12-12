@@ -51,7 +51,7 @@ async function refresh(){
  finally{refreshing=false}
 }
 function enter(){ $('login').hidden=true;$('workspace').hidden=false;render(); }
-function logout(){epoch++;disconnect();const old=session;session=null;member=null;items=[];members=[];demo=false;localMode=false;offline=false;cacheAllowed=false;view='home';try{localStorage.removeItem('trip-offline')}catch{}$('workspace').hidden=true;$('login').hidden=false;$('loginForm').reset();if(old)request('/auth/v1/logout','POST',undefined,old.access_token).catch(()=>{});status('로그인 필요');}
+function logout(){hideScheduleImport(true);epoch++;disconnect();const old=session;session=null;member=null;items=[];members=[];demo=false;localMode=false;offline=false;cacheAllowed=false;view='home';try{localStorage.removeItem('trip-offline')}catch{}$('workspace').hidden=true;$('login').hidden=false;$('loginForm').reset();if(old)request('/auth/v1/logout','POST',undefined,old.access_token).catch(()=>{});status('로그인 필요');}
 $('loginForm').onsubmit=async e=>{e.preventDefault();if(!configured)return;const f=new FormData(e.target);try{status('인증 중');session=await request('/auth/v1/token?grant_type=password','POST',{email:f.get('email'),password:f.get('password')},null);session.expires_at=Math.floor(Date.now()/1000)+session.expires_in;await refresh();if(member){enter();realtime();}else{session=null;status('로그인 실패')}}catch(e){session=null;status('로그인 실패');$('setup').textContent='로그인 실패: '+e.message}};
 $('local').onclick=()=>startLocal(window.PRIVATE_ITINERARY?.items||[]);
 $('demo').onclick=()=>{demo=true;localMode=false;member={role:'parent',display_name:'체험 사용자',user_id:'demo'};items=[{id:'demo1',kind:'trip',title:'가상 가족 여행',day:'2030-01-01',details:'실제 가족 정보가 아닌 체험용 데이터',state:'planned',version:1},{id:'e99fa310-5e70-4aa0-a210-9a4bfb957152',kind:'schedule',title:'공항 도착 (예시)',day:'2030-01-01',city:'예시 도시',state:'candidate',version:1},{id:'demo3',kind:'checklist',title:'충전기 챙기기',state:'planned',version:1}];status('체험 모드 · 공유 안 됨');enter();};
@@ -60,8 +60,8 @@ else status('로그인 필요');
 let cached=null;try{cached=localStorage.getItem('trip-offline')}catch{}
 if(cached){$('login').append(btn('이 기기에 저장한 오프라인 사본 열기',()=>{try{const c=JSON.parse(cached);offline=true;member={display_name:c.name,role:'child',user_id:c.user};items=c.items;status('오프라인 사본 · '+c.at);enter();message('읽기 전용 사본입니다. 최신 정보 및 접근 권한은 온라인 로그인 후 확인하세요.')}catch{localStorage.removeItem('trip-offline')}} ,'secondary'))}
 const nav=[['home','⌂ 홈'],['schedule','▤ 일정'],['map','⌖ 지도'],['family','♧ 가족'],['more','••• 더보기']];
-function go(v){view=v;render();window.scrollTo(0,0)}
-function render(){if(!member)return;const root=$('content');root.replaceChildren();$('nav').replaceChildren(...nav.map(([v,t])=>btn(t,()=>go(v),view===v?'active':'')));
+function go(v){if(scheduleImportBusy&&v!=='schedule')return;if(v!=='schedule')hideScheduleImport();view=v;render();window.scrollTo(0,0)}
+function render(){if(!member)return;if((view!=='schedule'||!parent()||offline)&&!$('scheduleImportPanel').hidden)hideScheduleImport(true);const root=$('content');root.replaceChildren();$('nav').replaceChildren(...nav.map(([v,t])=>btn(t,()=>go(v),view===v?'active':'')));
  if(view==='home'){const hero=el('div',undefined,'hero');hero.append(el('p','WELCOME ABOARD'),el('h1',items.find(x=>x.kind==='trip')?.title||'우리 가족 여행'),el('p',member.display_name+'님 · '+(localMode?'개인 기기 저장':demo?'가상 데이터':offline?'오프라인 사본':'가족 공유 공간')));const trip=items.find(x=>x.kind==='trip'&&x.day);if(trip){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());const today=['year','month','day'].map(k=>parts.find(p=>p.type===k).value).join('-');const d=Math.round((Date.parse(trip.day)-Date.parse(today))/86400000);if(Number.isFinite(d))hero.append(el('h3',d>=0?'D-'+d:'출발 후 '+(-d)+'일'))}root.append(hero);
  const checks=items.filter(x=>x.kind==='checklist');root.append(el('div','준비 완료 '+checks.filter(x=>x.state==='done').length+' / '+checks.length,'card'));const grid=el('div',undefined,'grid');['schedule','flight','hotel','car','checklist','place','emergency','expense','notice'].filter(k=>k!=='expense'||parent()).forEach(k=>grid.append(btn(labels[k],()=>go(k))));root.append(grid,el('h2','예정 일정'));items.filter(x=>x.kind==='schedule'&&x.state!=='cancelled').slice(0,3).forEach(x=>root.append(card(x)));return}
  if(view==='schedule'){renderSchedule(root);return}
@@ -88,4 +88,5 @@ window.addEventListener('offline',()=>status(localMode?'개인 모드 · 이 기
 window.addEventListener('focus',()=>refresh());
 if('serviceWorker'in navigator&&/^https?:$/.test(location.protocol))navigator.serviceWorker.register('./sw.js').catch(()=>{status('오프라인 설치 실패')});
 
+initScheduleImport();
 if(window.PRIVATE_ITINERARY){startLocal(window.PRIVATE_ITINERARY.items);$('login').hidden=true;}

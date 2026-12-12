@@ -7,6 +7,93 @@ const isoDay=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v)
 const fmtDate=d=>new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'short',timeZone:'UTC'}).format(new Date(d+'T00:00:00Z'));
 const daysDiff=(a,b)=>Math.round((Date.parse(a)-Date.parse(b))/86400000);
 let scheduleFilter='all';
+// The native file input is a persistent element, outside #content. A 5-second
+// online refresh cannot detach it while Android's file chooser is open.
+let scheduleImportSource=null,scheduleImportBusy=false,scheduleImportGeneration=0;
+function resetScheduleImport(){
+ scheduleImportGeneration++;scheduleImportSource=null;
+ $('scheduleImportFile').value='';$('scheduleImportText').value='';
+ $('importSelectionStatus').textContent='아직 파일이 선택되지 않았습니다.';
+ $('importResult').textContent='';$('importRegister').disabled=true;
+}
+function hideScheduleImport(force=false){
+ if(scheduleImportBusy&&!force)return;
+ $('scheduleImportPanel').hidden=true;resetScheduleImport();
+}
+function showScheduleImport(){
+ if(!parent()||offline)return;
+ if($('scheduleImportPanel').hidden){resetScheduleImport();$('scheduleImportPanel').hidden=false;}
+ $('scheduleImportPanel').scrollIntoView?.({block:'start',behavior:'smooth'});
+}
+function readScheduleText(file){
+ if(!file)throw Error('선택된 파일이 없습니다.');
+ if(file.size>2000000)throw Error('2MB 이하 JSON 파일을 선택하세요.');
+ if(typeof file.text==='function')return file.text();
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(String(reader.result));
+  reader.onerror=()=>reject(Error('파일을 읽을 수 없습니다.'));
+  reader.onabort=()=>reject(Error('파일 읽기가 취소되었습니다.'));
+  reader.readAsText(file,'UTF-8');
+ });
+}
+async function previewScheduleImport(source,name){
+ const g=++scheduleImportGeneration;
+ scheduleImportSource=null;$('importRegister').disabled=true;
+ $('importResult').textContent='';$('importSelectionStatus').textContent='파일 확인 중…';
+ try{
+  const raw=await readScheduleText(source);
+  const rows=normalizeSchedule(JSON.parse(raw.replace(/^\uFEFF/,'')));
+  if(!rows.length)throw Error('가져올 일정이 없습니다.');
+  if(g!==scheduleImportGeneration)return;
+  scheduleImportSource={size:source.size,text:async()=>raw};
+  $('importSelectionStatus').textContent=name+' · '+rows.length+'개 확인 완료. 아래 일정 등록을 눌러주세요.';
+  $('importRegister').disabled=false;
+ }catch(e){
+  if(g!==scheduleImportGeneration)return;
+  $('importSelectionStatus').textContent='파일 확인 실패: '+e.message;
+ }
+}
+function initScheduleImport(){
+ $('importClose').onclick=()=>hideScheduleImport();
+ $('scheduleImportFile').onchange=()=>{
+  $('scheduleImportText').value='';
+  const f=$('scheduleImportFile').files?.[0];
+  if(!f){resetScheduleImport();return}
+  return previewScheduleImport(f,f.name||'선택한 파일');
+ };
+ $('scheduleImportText').oninput=()=>{
+  scheduleImportGeneration++;scheduleImportSource=null;
+  $('scheduleImportFile').value='';$('importRegister').disabled=true;
+  $('importSelectionStatus').textContent='내용 확인 버튼을 눌러주세요.';
+  $('importResult').textContent='';
+ };
+ $('importCheckText').onclick=()=>{
+  const raw=$('scheduleImportText').value;
+  return previewScheduleImport({size:new Blob([raw]).size,text:async()=>raw},'붙여넣은 JSON');
+ };
+ $('importRegister').onclick=async()=>{
+  if(scheduleImportBusy||!scheduleImportSource)return;
+  scheduleImportBusy=true;
+  const controls=['importRegister','importClose','scheduleImportFile','scheduleImportText','importCheckText'];
+  controls.forEach(id=>$(id).disabled=true);
+  $('importResult').textContent='등록 중… 인터넷 연결을 유지해주세요.';
+  try{
+   const result=await importSchedule(scheduleImportSource,{confirmed:true});
+   if(result?.ok){
+    scheduleImportSource=null;
+    $('scheduleImportFile').value='';$('scheduleImportText').value='';
+    $('importSelectionStatus').textContent='등록 완료. 아래 일별 일정표를 확인하세요.';
+   }
+   $('importResult').textContent=result?.message||'등록 결과를 확인할 수 없습니다. 다시 동기화하세요.';
+  }catch(e){$('importResult').textContent='등록 실패: '+e.message}
+  finally{
+   scheduleImportBusy=false;
+   controls.forEach(id=>$(id).disabled=false);
+   $('importRegister').disabled=!scheduleImportSource;
+  }
+ };
+}
 function renderSchedule(root){
  const rows=items.filter(x=>x.kind==='schedule');
  const dates=[...new Set(rows.map(x=>x.day).filter(isoDay))].sort();
@@ -18,9 +105,7 @@ function renderSchedule(root){
  root.append(bar,el('p','현지 시각 · 일정 행의 수정 버튼으로 시간, 일정, 주차정보, 예약 여부를 변경할 수 있습니다.','muted'));
  if(parent()&&!offline){
   const actions=el('div',undefined,'actions');
-  const upload=el('input');upload.type='file';upload.accept='.json,application/json';upload.hidden=true;upload.setAttribute('aria-label','일정 JSON 파일 선택');
-  upload.onchange=async()=>{const f=upload.files[0];if(f)await importSchedule(f);upload.value=''};
-  actions.append(btn('일정 파일 불러오기',()=>upload.click(),'secondary'),btn('일정 내보내기',()=>exportSchedule(rows),'secondary'),upload);root.append(actions);
+  actions.append(btn('일정 파일 불러오기',showScheduleImport,'secondary'),btn('일정 내보내기',()=>exportSchedule(rows),'secondary'));root.append(actions);
  }
  if(!rows.length){root.append(el('p','등록된 일정이 없습니다. 일정 파일을 불러오거나 추가하세요.','muted'));return}
  if(scheduleFilter!=='all'&&!dates.includes(scheduleFilter))scheduleFilter='all';
@@ -73,14 +158,14 @@ function exportSchedule(rows){
  const data={format:'family-us-trip-itinerary-v2',items:rows.map(({id,kind,day,title,time_local,time_end,day_theme,parking,reservation,city,address,details,state,private:priv})=>({id,kind,day,title,time_local,time_end,day_theme,parking,reservation,city,address,details,state,private:priv}))};
  const a=el('a');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='private-itinerary.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-async function importSchedule(file){
- if(!parent()||offline||writing)return;
+async function importSchedule(file,options={}){
+ if(!parent()||offline)return {ok:false,message:'부모 계정으로 온라인 로그인해야 등록할 수 있습니다.'};
+ if(writing)return {ok:false,message:'다른 저장 작업 중입니다. 잠시 후 다시 등록해주세요.'};
  let added=0,updated=0;
  try{
-  if(file.size>2000000)throw Error('2MB 이하 일정 파일을 선택하세요.');
-  const incoming=normalizeSchedule(JSON.parse(await file.text()));
+  const incoming=normalizeSchedule(JSON.parse((await readScheduleText(file)).replace(/^\uFEFF/,'')));
   if(!incoming.length)throw Error('가져올 일정이 없습니다.');
-  if(!confirm(incoming.length+'개 일정을 불러옵니다. 기존 동일 ID/일자·제목 항목은 시간, 주차, 예약, 테마를 갱신하고 기존 메모 및 상태는 유지합니다. 다른 일정은 삭제하지 않습니다. 계속할까요?'))return;
+  if(!options.confirmed&&!confirm(incoming.length+'개 일정을 불러옵니다. 기존 동일 ID/일자·제목 항목은 시간, 주차, 예약, 테마를 갱신하고 기존 메모 및 상태는 유지합니다. 다른 일정은 삭제하지 않습니다. 계속할까요?'))return {ok:false,message:'등록 취소'};
   writing=true;message('일정 반영 중…');
   const next=[];const matched=[];
   for(const row of incoming){
@@ -106,7 +191,7 @@ async function importSchedule(file){
    }
    await refresh();
   }
-  scheduleFilter='all';render();message('일정 반영 완료 · 신규 '+added+'개 / 갱신 '+updated+'개');
- }catch(e){if(!demo)await refresh();message('불러오기 중단: '+e.message+' · 신규 '+added+'개 / 갱신 '+updated+'개 완료. 서버 사용 중이면 일정 필드 마이그레이션을 확인하세요.');}
+  scheduleFilter='all';render();const msg='일정 반영 완료 · 신규 '+added+'개 / 갱신 '+updated+'개';message(msg);return {ok:true,message:msg,added,updated};
+ }catch(e){if(!demo)await refresh();const msg='불러오기 중단: '+e.message+' · 신규 '+added+'개 / 갱신 '+updated+'개 완료. 서버 사용 중이면 일정 필드 마이그레이션을 확인하세요.';message(msg);return {ok:false,message:msg,added,updated};}
  finally{writing=false}
 }
