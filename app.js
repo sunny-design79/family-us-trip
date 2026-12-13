@@ -81,7 +81,21 @@ if(cached){$('login').append(btn('이 기기에 저장한 오프라인 사본 �
 const nav=[['home','☀ 오늘'],['schedule','▤ 일정'],['bookings','✈ 예약'],['checklist','☑ 체크'],['more','••• 더보기']];
 const navGroup={flight:'bookings',hotel:'bookings',car:'bookings',map:'more',family:'more',notice:'more',place:'more',emergency:'more',expense:'more',english:'more',diary:'more',trip:'more'};
 function go(v){if(scheduleImportBusy&&v!=='schedule')return;if(v!=='schedule')hideScheduleImport();view=v;render();window.scrollTo(0,0)}
-function render(){if(!member)return;if((view!=='schedule'||!parent()||offline)&&!$('scheduleImportPanel').hidden)hideScheduleImport(true);const root=$('content');root.replaceChildren();$('nav').replaceChildren(...nav.map(([v,t])=>btn(t,()=>go(v),(view===v||navGroup[view]===v)?'active':'')));
+// v2.3.1: views.js may be missing on a phone right after an update (cached 404 / partial deploy).
+// Load it again with a fresh URL instead of failing with "renderHome is not defined".
+let viewsRetry=0;
+function ensureViews(){
+ if(typeof renderHome==='function')return true;
+ const root=$('content');root.replaceChildren(el('p','화면 파일을 다시 불러오는 중… 잠시만 기다려 주세요.','warn'));
+ if(viewsRetry<3&&!document.querySelector?.('script[data-views-retry="'+viewsRetry+'"]')){
+  const s=document.createElement('script');s.src='./views.js?v=231&r='+Date.now();s.dataset.viewsRetry=String(viewsRetry);
+  s.onload=()=>{if(typeof renderHome==='function')render()};
+  s.onerror=()=>{viewsRetry++;if(viewsRetry<3)setTimeout(render,1500);else root.replaceChildren(el('p','화면 파일(views.js)을 불러오지 못했습니다. 인터넷 연결을 확인하고 앱을 완전히 닫았다가 다시 열어 주세요. 계속되면 GitHub에 views.js가 올라가 있는지 확인하세요.','warn'),btn('다시 시도',()=>location.reload()))};
+  document.head.append(s);
+ }
+ return false;
+}
+function render(){if(!member)return;if(!ensureViews())return;if((view!=='schedule'||!parent()||offline)&&!$('scheduleImportPanel').hidden)hideScheduleImport(true);const root=$('content');root.replaceChildren();$('nav').replaceChildren(...nav.map(([v,t])=>btn(t,()=>go(v),(view===v||navGroup[view]===v)?'active':'')));
  if(view==='home'){renderHome(root);return}
  if(view==='bookings'){renderBookings(root);return}
  if(view==='checklist'){renderChecklist(root);return}
