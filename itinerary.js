@@ -107,6 +107,9 @@ function renderSchedule(root){
  bar.append(el('h2','DAY별 여행 일정'));
  if(parent()&&!offline)bar.append(btn('+ 일정 추가',()=>edit('schedule',null,scheduleFilter==='all'?start:scheduleFilter)));
  root.append(bar,el('p','현지 시각 · 일정 행의 수정 버튼으로 시간, 일정, 주차정보, 예약 여부를 변경할 수 있습니다.','muted'));
+ // v2.3: parking info is required for every schedule row; show how many are still missing.
+ const noParking=rows.filter(x=>!x.parking&&x.state!=='cancelled').length;
+ if(noParking)root.append(el('p','🅿 주차정보 미입력 일정 '+noParking+'개 · 주황색 칸을 눌러 입력하세요.','warn parking-warn'));
  if(parent()&&!offline){
   const actions=el('div',undefined,'actions');
   actions.append(btn('일정 파일 불러오기',showScheduleImport,'secondary'),btn('일정 내보내기',()=>exportSchedule(rows),'secondary'));root.append(actions);
@@ -123,19 +126,23 @@ function renderSchedule(root){
   const theme=[...dayRows].filter(x=>x.day_theme).sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||'')))[0]?.day_theme||[...new Set(dayRows.map(x=>x.city).filter(Boolean))].slice(0,3).join(' · ');
   const section=el('section',undefined,'day-section');section.dataset.date=d;
   const header=el('div',undefined,'day-heading');header.append(el('small','DAY '+(daysDiff(d,start)+1)+' · '+fmtDate(d)),el('h3',theme||'일별 일정'));section.append(header);
-  const wrap=el('div',undefined,'table-wrap'),table=el('table',undefined,'schedule-table');
+  const wrap=el('div',undefined,'table-wrap'),table=el('table',undefined,'schedule-table');table.setAttribute('role','table');
   table.setAttribute('aria-label','DAY '+(daysDiff(d,start)+1)+' 일정');
   const head=el('thead'),hr=el('tr');
-  for(const t of ['시간','일정','주차정보','예약필요여부']){const th=el('th',t);th.scope='col';hr.append(th)}head.append(hr);table.append(head);
+  hr.setAttribute('role','row');for(const t of ['시간','일정','주차정보','예약필요여부']){const th=el('th',t);th.scope='col';th.setAttribute('role','columnheader');hr.append(th)}head.append(hr);table.append(head);
   const tbody=el('tbody');
   for(const x of dayRows){
-   const tr=el('tr');const time=el('td',formatTime(x),'schedule-time');const title=el('td',undefined,'schedule-name');
+   const tr=el('tr');tr.setAttribute('role','row');const time=el('td',formatTime(x),'schedule-time');const title=el('td',undefined,'schedule-name');
    title.append(el('strong',x.title));
    if(x.details){const details=el('details',undefined,'schedule-details');details.append(el('summary','세부내용'),el('p',x.details));title.append(details)}
    if(x.address)title.append(link('지도','https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(x.address)));
    if(parent()&&!offline)title.append(btn('수정',()=>edit('schedule',x),'small-edit'));
-   const parking=el('td',x.parking||'미입력'),reservation=el('td');reservation.append(el('span',x.reservation||'미입력','reservation '+(x.reservation==='필요'?'required':x.reservation==='확정'?'confirmed':'')));
+   // v2.3: on phones each row becomes a card (CSS); parking is shown as its own line and flagged when missing.
+   const parking=el('td',undefined,'schedule-parking'+(x.parking?'':' missing'));parking.append(el('span','🅿 주차','cell-label'),el('span',x.parking||'주차정보 미입력'));
+   if(!x.parking&&parent()&&!offline){parking.onclick=()=>edit('schedule',x);parking.title='눌러서 주차정보 입력'}
+   const reservation=el('td',undefined,'schedule-res');reservation.append(el('span',x.reservation||'미입력','reservation '+(x.reservation==='필요'?'required':x.reservation==='확정'?'confirmed':'')));
    if(x.state==='cancelled')tr.classList.add('cancelled');
+   for(const td of [time,title,parking,reservation])td.setAttribute('role','cell');
    tr.append(time,title,parking,reservation);tbody.append(tr)
   }
   table.append(tbody);wrap.append(table);section.append(wrap);
